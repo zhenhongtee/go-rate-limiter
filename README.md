@@ -1,5 +1,7 @@
 # Rate Limiter
 
+> **Portfolio overview with architecture diagrams:** [PORTFOLIO.md](PORTFOLIO.md)
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Go](https://img.shields.io/badge/Go-1.22%2B-blue.svg)](https://golang.org)
 
@@ -25,8 +27,8 @@ A high-performance rate limiting service implemented in Go, featuring multiple a
 ### Build from Source
 
 ```bash
-git clone <repository-url>
-cd rate-limiter
+git clone https://github.com/zhenhongtee/go-rate-limiter.git
+cd go-rate-limiter
 go build -o bin/rate-limiter ./cmd/server
 ```
 
@@ -105,6 +107,26 @@ go run ./cmd/loadgen -algorithm token_bucket -requests 40 -concurrency 8 -limit 
 ```sh
 go test ./...
 go test -race ./...
+```
+
+Verified 2026-12-22 (Go 1.22.2, macOS arm64):
+
+```text
+$ go test ./...
+ok  	rate-limiter/internal/limiter	0.327s
+
+$ go test -race ./...
+ok  	rate-limiter/internal/limiter	1.335s
+```
+
+Live demo check on `PORT=18080`:
+
+```text
+POST /check -> {"allowed":true,"remaining":4,"retry_after_ms":0,...,"algorithm":"token_bucket","limit":5}
+GET /limited (limit=3) x4 -> 200 200 200 429
+loadgen: algorithm=fixed_window requests=12 concurrency=3 limit=5 window=5s burst=5
+         allowed=5 denied=7 failed=0
+         status_counts=map[200:5 429:7]
 ```
 
 ## Architecture

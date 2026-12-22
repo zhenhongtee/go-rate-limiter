@@ -7,8 +7,8 @@ Thank you for your interest in contributing to this project! This is a Go-based 
 1. **Install Go**: Ensure you have Go 1.22 or higher installed
 2. **Clone the repository**:
    ```bash
-   git clone <repository-url>
-   cd rate-limiter
+   git clone https://github.com/zhenhongtee/go-rate-limiter.git
+   cd go-rate-limiter
    ```
 3. **Run the service**:
    ```bash
