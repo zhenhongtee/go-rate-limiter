@@ -187,7 +187,7 @@ flowchart LR
     subgraph Leaky Bucket
         D1[Fixed Drain Rate]
         D2[Overflow Dropped]
-        D3[Smooth Traffic]
+        D3[Bounded Arrival Rate]
     end
 ```
 

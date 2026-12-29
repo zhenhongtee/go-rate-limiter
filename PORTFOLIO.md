@@ -55,7 +55,7 @@ sequenceDiagram
 | Fixed window | Counter per time bucket | Simple + O(1); allows 2× burst at window boundaries |
 | Sliding window log | Timestamped request log per key | Precise; memory grows with request rate |
 | Token bucket | Tokens refill continuously, burst = bucket size | Smooth + burst-tolerant; two params to tune |
-| Leaky bucket | Outflow drains at fixed rate, overflow dropped | Strict smoothing; drops excess instead of queueing it |
+| Leaky bucket | Water level rises per request, drains at fixed rate, overflow dropped | No queue here: drop-on-overflow meter; with no queue it is functionally close to token bucket (both allow `Burst` immediately) |
 
 All four share one `Decision` shape (`allowed`, `remaining`, `retry_after`,
 `reset_at`) so callers get consistent semantics regardless of algorithm.
@@ -106,8 +106,8 @@ reported `allowed=5 denied=7 failed=0 duration=2ms` and
   sliding-window log exists; the tradeoff is memory per key."
 - "`now` is injected into `Allow` so window-edge tests are deterministic —
   no sleeping in tests."
-- "Token bucket vs leaky bucket: token bucket gates *arrival* rate with
-  bursts; leaky bucket enforces *departure* rate — pick based on whether
-  burstiness helps or hurts the downstream."
+- "In this lab, leaky bucket is a drop-on-overflow meter (no queue), so it
+  behaves close to token bucket; a real leaky bucket queue would smooth
+  departure rate instead of rejecting bursts."
 - "The interface boundary is the Redis migration seam: same `Decision` contract,
   atomic Lua scripts replace mutexes."
