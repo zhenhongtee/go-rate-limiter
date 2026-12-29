@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Go](https://img.shields.io/badge/Go-1.22%2B-blue.svg)](https://golang.org)
 
-A high-performance rate limiting service implemented in Go, featuring multiple algorithms including fixed window, sliding window log, token bucket, and leaky bucket with in-memory storage and concurrent load testing support.
+A local HTTP rate limiting service implemented in Go, featuring four algorithms — fixed window, sliding window log, token bucket, and leaky bucket — with in-memory storage and a concurrent load generator.
 
 ## Features
 
@@ -76,6 +76,7 @@ Response:
   "allowed": true,
   "remaining": 4,
   "retry_after_ms": 0,
+  "reset_at": "2026-12-29T09:57:39.505446+08:00",
   "algorithm": "token_bucket",
   "limit": 5
 }
@@ -109,25 +110,35 @@ go test ./...
 go test -race ./...
 ```
 
-Verified 2026-12-22 (Go 1.22.2, macOS arm64):
+Verified 2026-12-29 (Go 1.22.2, macOS arm64):
 
 ```text
 $ go test ./...
-ok  	rate-limiter/internal/limiter	0.327s
+?   	rate-limiter/cmd/loadgen	[no test files]
+?   	rate-limiter/cmd/server	[no test files]
+?   	rate-limiter/internal/httpapi	[no test files]
+ok  	rate-limiter/internal/limiter	0.352s
 
 $ go test -race ./...
-ok  	rate-limiter/internal/limiter	1.335s
+ok  	rate-limiter/internal/limiter	1.431s
+
+$ go vet ./...
+(no output)
 ```
 
-Live demo check on `PORT=18080`:
+Live demo check against a local server:
 
 ```text
-POST /check -> {"allowed":true,"remaining":4,"retry_after_ms":0,...,"algorithm":"token_bucket","limit":5}
+POST /check -> 200 {"allowed":true,"remaining":4,"retry_after_ms":0,"reset_at":"...","algorithm":"token_bucket","limit":5}
 GET /limited (limit=3) x4 -> 200 200 200 429
+GET /limited (limit=1, 2nd request) -> 429, Retry-After: 10, X-RateLimit-Remaining: 0
 loadgen: algorithm=fixed_window requests=12 concurrency=3 limit=5 window=5s burst=5
-         allowed=5 denied=7 failed=0
+         allowed=5 denied=7 failed=0 duration=2ms
          status_counts=map[200:5 429:7]
 ```
+
+Tests cover the four algorithms and a concurrent fixed-window check; there are
+no HTTP handler tests or benchmarks yet.
 
 ## Architecture
 
@@ -174,8 +185,8 @@ flowchart LR
     end
     
     subgraph Leaky Bucket
-        D1[Fixed Processing Rate]
-        D2[Queue Requests]
+        D1[Fixed Drain Rate]
+        D2[Overflow Dropped]
         D3[Smooth Traffic]
     end
 ```

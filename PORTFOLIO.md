@@ -55,7 +55,7 @@ sequenceDiagram
 | Fixed window | Counter per time bucket | Simple + O(1); allows 2× burst at window boundaries |
 | Sliding window log | Timestamped request log per key | Precise; memory grows with request rate |
 | Token bucket | Tokens refill continuously, burst = bucket size | Smooth + burst-tolerant; two params to tune |
-| Leaky bucket | Outflow drains at fixed rate, overflow dropped | Strict smoothing; queue semantics, not just gating |
+| Leaky bucket | Outflow drains at fixed rate, overflow dropped | Strict smoothing; drops excess instead of queueing it |
 
 All four share one `Decision` shape (`allowed`, `remaining`, `retry_after`,
 `reset_at`) so callers get consistent semantics regardless of algorithm.
@@ -66,7 +66,7 @@ All four share one `Decision` shape (`allowed`, `remaining`, `retry_after`,
 |---|---|---|
 | Storage | In-memory + `sync.Mutex` | Zero deps, deterministic tests; Redis swap is a store-interface change, not a rewrite |
 | API shape | `Allow(key, rule, now)` — `now` injected | Time is a parameter, so boundary tests don't sleep or flake |
-| Boundary correctness | Dedicated tests at exact window edges | Off-by-one errors in rate limiters only show up at boundaries |
+| Boundary correctness | Time-injected boundary tests (e.g. fixed window resets at exactly `window`) | Off-by-one errors in rate limiters only show up at boundaries |
 | Concurrency | `go test -race` + `cmd/loadgen` | Proves counter updates are atomic under contention |
 
 ## Current Status
@@ -76,9 +76,14 @@ All four share one `Decision` shape (`allowed`, `remaining`, `retry_after`,
 in-memory store; boundary + concurrency tests; race-detector clean;
 concurrent load generator.
 
+**Limitations:** in-memory single-process state only; per-key state is never
+evicted; rules are supplied per request and state is not namespaced by rule;
+no HTTP handler tests or benchmarks yet.
+
 **Roadmap:** Redis-backed store via atomic Lua scripts
 (`go-redis`), sidecar `/check` or embedded middleware integration with the
-load balancer project, metrics for allowed/denied counts and decision latency.
+load balancer project, HTTP handler tests, benchmarks, metrics for
+allowed/denied counts and decision latency.
 
 ## Run It
 
@@ -89,9 +94,10 @@ curl -i "localhost:8080/limited?key=demo&algorithm=leaky_bucket&limit=2&window_m
 go run ./cmd/loadgen -url http://localhost:8080/limited -algorithm token_bucket -requests 1000 -concurrency 50 -limit 100 -window 10s
 ```
 
-Verified 2026-12-22: `go test ./...` and `go test -race ./...` pass;
-`GET /limited?limit=3` returned `200 200 200 429`; loadgen with 12 requests,
-concurrency 3, limit 5 reported `allowed=5 denied=7 failed=0` and
+Verified 2026-12-29: `go test ./...`, `go test -race ./...`, and
+`go vet ./...` pass (Go 1.22.2, macOS arm64); `GET /limited?limit=3`
+returned `200 200 200 429`; loadgen with 12 requests, concurrency 3, limit 5
+reported `allowed=5 denied=7 failed=0 duration=2ms` and
 `status_counts=map[200:5 429:7]`.
 
 ## Interview Talking Points
