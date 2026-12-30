@@ -1,113 +1,94 @@
-# Go Rate Limiter — Portfolio Overview
+# go-rate-limiter
 
-A local HTTP rate-limiting service in Go implementing four classic algorithms —
-fixed window, sliding window log, token bucket, and leaky bucket — behind a
-single `Limiter` interface, with mutex-safe in-memory storage, an HTTP decision
-API, rate-limit response headers, a demo endpoint, and a concurrent load
-generator. Architecture is deliberately shaped for a later Redis-backed store.
+A local HTTP rate-limiting service in Go — four classic algorithms
+(fixed window, sliding window log, token bucket, leaky bucket) behind
+one `Limiter` interface, an in-memory store, a decision API with
+`X-RateLimit-*` headers, a browser demo page, and a concurrent load
+generator. ~950 lines, standard library only.
 
-## Architecture
+Rate limiting looks trivial until you try to get the edges right —
+window boundaries, bursts at the seam, what `Retry-After` should even
+mean per algorithm. I wanted the algorithms themselves rather than a
+wrapper around someone else's library, so I implemented all four and made
+them comparable behind the same `Decision` shape.
+
+## How it fits together
 
 ```mermaid
 flowchart LR
     subgraph Service["rate-limiter (:8080)"]
-        API[HTTP API<br/>/check · /limited · /healthz]
-        SVC[Service<br/>normalize rule → dispatch]
-        LIM[Limiter interface<br/>Allow(key, rule, now)]
-        subgraph Algorithms
-            FW[Fixed window]
-            SW[Sliding window log]
-            TB[Token bucket]
-            LB[Leaky bucket]
-        end
-        STORE[(in-memory store<br/>mutex-guarded)]
+        direction TB
+        API["HTTP API<br/>/check · /limited · /healthz"]
+        SVC["Service<br/>normalize rule → dispatch"]
+        LIM["Limiter interface<br/>Allow(key, rule, now)"]
+        FW["Fixed window"]
+        SW["Sliding window log"]
+        TB["Token bucket"]
+        LB["Leaky bucket"]
+        STORE[("in-memory store<br/>mutex-guarded")]
+        API --> SVC --> LIM
+        LIM --> FW & SW & TB & LB
+        FW & SW & TB & LB --> STORE
     end
 
-    LG[cmd/loadgen<br/>concurrent client] --> API
-    API --> SVC --> LIM
-    LIM --> FW & SW & TB & LB
-    FW & SW & TB & LB --> STORE
+    LG["cmd/loadgen<br/>concurrent client"] --> API
 ```
 
-## Decision Flow
+`Allow` takes `now` as a parameter instead of reading the clock itself —
+that's what makes the window-boundary tests deterministic instead of
+timing-dependent. `NormalizeRule` fills in defaults (`burst = limit` when
+unset) and rejects non-positive limits before any state is touched. Each
+algorithm keeps its own per-key map under a `sync.Mutex`; `go test -race`
+is clean and `cmd/loadgen` hammers `/limited` from N goroutines to prove
+the counters hold up under contention.
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant API as HTTP API
-    participant S as Service
-    participant A as Algorithm
+The HTTP layer is deliberately thin: `POST /check` takes a JSON rule and
+returns the raw `Decision`, `GET /limited` is the same decision wired to
+a real status code — `200` plus `X-RateLimit-*` headers when allowed,
+`429` plus `Retry-After` when denied. The browser demo at `/` fires all
+four algorithms side by side so you can watch fixed window's boundary
+burst vs. token bucket's smooth refill.
 
-    C->>API: POST /check {key, algorithm, limit, window_ms, burst}
-    API->>S: NormalizeRule (defaults burst=limit)
-    S->>A: Allow(key, rule, now)
-    A->>A: update per-key state under mutex
-    A-->>S: Decision{allowed, remaining, retry_after, reset_at}
-    S-->>API: decision
-    API-->>C: 200 + JSON + X-RateLimit-* headers
-    Note over API,C: /limited demo endpoint returns 429<br/>with Retry-After when denied
+## What I traded away
+
+- In-memory `sync.Mutex` store, keyed by client key only — no eviction,
+  no TTL, single process. The rule isn't part of the key either, so two
+  callers sharing a key and algorithm share a bucket even with different
+  limits. Redis + atomic Lua is the intended swap; the `Decision`
+  contract stays the same.
+- Leaky bucket has no queue — it's a drop-on-overflow meter, which makes
+  it functionally close to token bucket here. A real leaky bucket would
+  smooth the *departure* rate instead of rejecting bursts; that's a
+  different (and arguably more useful) algorithm.
+- Sliding window log stores every request timestamp per key — precise,
+  but memory grows with request rate. Fixed window is O(1) and lets you
+  burst 2× at the boundary; that's the trade the table below is about.
+- No HTTP handler tests yet — the algorithms are covered, including
+  boundary cases, but `/check` and `/limited` header/status behavior is
+  only verified by hand.
+
+## Does it actually work?
+
+```text
+go test ./...        # algorithm + concurrency tests
+go test -race ./...  # clean
+go vet ./...         # clean
 ```
 
-## Algorithm Tradeoffs
+Verified 2026-12-29 (Go 1.22.2, macOS arm64):
 
-| Algorithm | Behavior | Tradeoff |
-|---|---|---|
-| Fixed window | Counter per time bucket | Simple + O(1); allows 2× burst at window boundaries |
-| Sliding window log | Timestamped request log per key | Precise; memory grows with request rate |
-| Token bucket | Tokens refill continuously, burst = bucket size | Smooth + burst-tolerant; two params to tune |
-| Leaky bucket | Water level rises per request, drains at fixed rate, overflow dropped | No queue here: drop-on-overflow meter; with no queue it is functionally close to token bucket (both allow `Burst` immediately) |
-
-All four share one `Decision` shape (`allowed`, `remaining`, `retry_after`,
-`reset_at`) so callers get consistent semantics regardless of algorithm.
-
-## Design Decisions
-
-| Decision | Choice | Rationale / tradeoff |
-|---|---|---|
-| Storage | In-memory + `sync.Mutex` | Zero deps, deterministic tests; Redis swap is a store-interface change, not a rewrite |
-| API shape | `Allow(key, rule, now)` — `now` injected | Time is a parameter, so boundary tests don't sleep or flake |
-| Boundary correctness | Time-injected boundary tests (e.g. fixed window resets at exactly `window`) | Off-by-one errors in rate limiters only show up at boundaries |
-| Concurrency | `go test -race` + `cmd/loadgen` | Proves counter updates are atomic under contention |
-
-## Current Status
-
-**Implemented:** all four algorithms; rule normalization; HTTP API with
-`X-RateLimit-*` headers and `429` + `Retry-After` on the demo endpoint;
-in-memory store; boundary + concurrency tests; race-detector clean;
-concurrent load generator.
-
-**Limitations:** in-memory single-process state only; per-key state is never
-evicted; rules are supplied per request and state is not namespaced by rule;
-no HTTP handler tests or benchmarks yet.
-
-**Roadmap:** Redis-backed store via atomic Lua scripts
-(`go-redis`), sidecar `/check` or embedded middleware integration with the
-load balancer project, HTTP handler tests, benchmarks, metrics for
-allowed/denied counts and decision latency.
-
-## Run It
-
-```sh
-go run ./cmd/server
-curl -s localhost:8080/check -d '{"key":"user-1","algorithm":"token_bucket","limit":5,"window_ms":1000,"burst":5}'
-curl -i "localhost:8080/limited?key=demo&algorithm=leaky_bucket&limit=2&window_ms=10000"
-go run ./cmd/loadgen -url http://localhost:8080/limited -algorithm token_bucket -requests 1000 -concurrency 50 -limit 100 -window 10s
+```text
+GET /limited (limit=3) x4 -> 200 200 200 429
+GET /limited (limit=1, 2nd request) -> 429, Retry-After: 10, X-RateLimit-Remaining: 0
+loadgen: algorithm=fixed_window requests=12 concurrency=3 limit=5 window=5s
+         allowed=5 denied=7 failed=0 status_counts=map[200:5 429:7]
 ```
 
-Verified 2026-12-29: `go test ./...`, `go test -race ./...`, and
-`go vet ./...` pass (Go 1.22.2, macOS arm64); `GET /limited?limit=3`
-returned `200 200 200 429`; loadgen with 12 requests, concurrency 3, limit 5
-reported `allowed=5 denied=7 failed=0 duration=2ms` and
-`status_counts=map[200:5 429:7]`.
+## What's missing
 
-## Interview Talking Points
-
-- "Fixed window is cheapest but lets you burst 2× at the boundary — that's why
-  sliding-window log exists; the tradeoff is memory per key."
-- "`now` is injected into `Allow` so window-edge tests are deterministic —
-  no sleeping in tests."
-- "In this lab, leaky bucket is a drop-on-overflow meter (no queue), so it
-  behaves close to token bucket; a real leaky bucket queue would smooth
-  departure rate instead of rejecting bursts."
-- "The interface boundary is the Redis migration seam: same `Decision` contract,
-  atomic Lua scripts replace mutexes."
+A real store (Redis via Lua scripts), middleware or sidecar integration
+— the load balancer project is the obvious consumer — benchmarks,
+allowed/denied metrics, and handler tests. If I were continuing this,
+the Redis swap comes first since it's the whole point of the
+`Limiter`/`Decision` split, then wiring `/check` into
+rust-load-balancer as a per-request gate.
