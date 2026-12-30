@@ -137,8 +137,9 @@ loadgen: algorithm=fixed_window requests=12 concurrency=3 limit=5 window=5s burs
          status_counts=map[200:5 429:7]
 ```
 
-Tests cover the four algorithms and a concurrent fixed-window check; there are
-no HTTP handler tests or benchmarks yet.
+Tests cover the four algorithms, window-boundary behavior, a concurrent
+fixed-window check, and the HTTP handlers (`/check`, `/limited`,
+`/healthz`, header/status assertions). Benchmarks are not included yet.
 
 ## Architecture
 

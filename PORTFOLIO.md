@@ -63,9 +63,8 @@ burst vs. token bucket's smooth refill.
 - Sliding window log stores every request timestamp per key — precise,
   but memory grows with request rate. Fixed window is O(1) and lets you
   burst 2× at the boundary; that's the trade the table below is about.
-- No HTTP handler tests yet — the algorithms are covered, including
-  boundary cases, but `/check` and `/limited` header/status behavior is
-  only verified by hand.
+- No benchmarks yet — the loadgen numbers are smoke checks, not perf
+  claims.
 
 ## Does it actually work?
 
@@ -87,8 +86,8 @@ loadgen: algorithm=fixed_window requests=12 concurrency=3 limit=5 window=5s
 ## What's missing
 
 A real store (Redis via Lua scripts), middleware or sidecar integration
-— the load balancer project is the obvious consumer — benchmarks,
-allowed/denied metrics, and handler tests. If I were continuing this,
+— the load balancer project is the obvious consumer — benchmarks, and
+allowed/denied metrics. If I were continuing this,
 the Redis swap comes first since it's the whole point of the
 `Limiter`/`Decision` split, then wiring `/check` into
 rust-load-balancer as a per-request gate.
